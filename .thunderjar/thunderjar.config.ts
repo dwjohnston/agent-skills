@@ -22,7 +22,7 @@ export default declareConfig(
       // Prerun images are built on the Fly machine and pushed here from it, as are postrun images.
       // Needs `docker login ghcr.io` with a token that can write packages.
       imageStore: { repository: Bun.env.THUNDERJAR_IMAGE_REPOSITORY || "ghcr.io/dwjohnston/thunderjar-images" },
-      runDataStore: localRunData ? sqlite : postgresStore({ urlEnv: "THUNDERJAR_DB_URL" }),
+      runDataStore: localRunData ? sqlite : postgresStore({ urlEnv: "AGENT_SKILLS_TJ_DB_URL_WRITE" }),
       // Containers run on a Docker daemon on the Fly machine in FLY_APP. Every docker command goes
       // through the Fly client, which creates and starts the machine when needed, and stops it when
       // idle. See fly-client/ and .thunderjar/AGENTS.md. Needs FLYIO_TOKEN and the `fly` CLI.
