@@ -1,29 +1,29 @@
 ---
 name: github-actions-docs-and-changesets
-description: Set up or audit a TypeScript npm package's CI/release pipeline with Changesets for versioning and publishing to npm via GitHub Actions (OIDC trusted publishing), and VitePress docs deployed to GitHub Pages.
+description: Set up or audit a TypeScript npm package's CI/release pipeline with Changesets for versioning, publishing to npm via GitHub Actions (OIDC trusted publishing) with `rc` and `/preview` prereleases, and versioned VitePress docs deployed to GitHub Pages.
 ---
 
-# npm publishing with Changesets + VitePress docs
+# npm publishing with Changesets + versioned VitePress docs
 
-This skill assumes the following tech stack:
+This skill assumes:
 
-- Github actions as CI platform
-- NPM for publishing (though alternative package repositories can easily be accomodated)
-- Vitepress for documentation. 
+- GitHub Actions for CI
+- npm for publishing
+- VitePress for docs, in `docs/`
+- Bun, pinned in `.bun-version`
 
-Templates for every file are in
-[templates/](templates/). Copy them, then adapt the scripts and package names.
+Templates for every file are in [templates/](templates/). Copy them, then adapt the package name, site root and scripts. The reference implementation is Thunderjar's `.github/workflows/` and `scripts/`.
 
 ## Behaviour to reproduce
 
 | Concern | Behaviour |
 |---|---|
-| PR checks | Typecheck + test on PRs to `main`. |
-| Post-merge | Build only, on push to `main` (cheap sanity check). |
-| Versioning | Changesets. Contributors add a changeset per PR; the bot maintains a single "Version Packages" PR. |
-| Publishing | Merging the Version Packages PR publishes to npm. Uses OIDC trusted publishing, so no `NPM_TOKEN` secret. |
-| Docs | VitePress, deployed to GitHub Pages. Not on every merge: only on manual dispatch, or when a merged PR to `main` has the `update-docs` label. |
-| Docs on release | `release.yml` applies `update-docs` to the Version Packages PR, so docs redeploy with each release. |
+| PR checks | Lint, typecheck, test, and a build of the versioned docs, on every PR. |
+| Merge to main | Publishes nothing. Builds, and updates the release PRs. |
+| Stable | Changesets keeps a "🚀 Release Version x.y.z" PR open. Merging it publishes to npm `latest`, tags `vx.y.z`, and deploys the docs. |
+| Release candidate | A "Release candidate vx.y.z" PR, from `release-candidate/main`, changes only `.release/rc.json`. Merging it publishes `x.y.z-rc.N` to npm `rc` and creates a GitHub prerelease. It closes itself when no pending changesets are left outside an RC. |
+| Preview | A `/preview` comment on a PR, by someone with write access, publishes `x.y.z-preview-<sha>` to npm `preview` and comments the install command. `/preview <sha>` pins the commit. |
+| Docs | Every stable tag is published, with a version switcher. RC and preview tags are skipped. Tags with identical docs share one build. |
 
 ## Files to create
 
@@ -33,67 +33,84 @@ Templates for every file are in
 | `templates/release.yml` | `.github/workflows/release.yml` |
 | `templates/docs.yml` | `.github/workflows/docs.yml` |
 | `templates/changeset-config.json` | `.changeset/config.json` |
+| `templates/scripts/release-versions.ts` | `scripts/release-versions.ts` |
+| `templates/scripts/build-versioned-docs.ts` | `scripts/build-versioned-docs.ts` |
+| `templates/theme/*` | `docs/.vitepress/theme/` |
+
+Then replace the placeholders:
+
+- `__PACKAGE_NAME__` in `release.yml`: the npm package name.
+- `__REPO_NAME__` in `build-versioned-docs.ts`: the GitHub Pages base path.
+
+## Why the release workflow looks the way it does
+
+- **Everything that publishes is in `release.yml`.** npm trusted publishing trusts one workflow file per package.
+- **Previews go through `workflow_dispatch`.** npm won't exchange an OIDC token from an `issue_comment` run, so the comment run dispatches the same workflow.
+- **The PR's code never runs beside a publish token.** `preview-build` packs the tarball with read-only permissions. `preview-publish` checks the tarball's name, version, `tag` and `publishConfig` before publishing it.
+- **The docs deploy is called, not triggered.** Tags pushed with `GITHUB_TOKEN` don't trigger other workflows, so `release.yml` calls `docs.yml` when `published` is true.
+- **RC steps can be re-run.** Each step checks whether it's already done, e.g. the version is already on npm.
+
+## How the versioned docs work
+
+- `build-versioned-docs.ts` builds each stable tag (`vX.Y.Z`) into `.versioned-docs/dist`, plus the latest at the site root.
+- It hashes `SOURCE_DIRS` at each tag, ignoring the theme, tests and `package.json`. Tags with the same hash build once, at the oldest tag's URL. Newer tags get one redirect page per page, so deep links keep working.
+- Every version is built with the current theme, so old versions get the switcher too. `versions.json` feeds it.
+- A docs change only goes live with a release. To fix the published docs, add a patch changeset.
+- If pages are generated from the code (e.g. a CLI reference), add `src/` to `SOURCE_DIRS` and run the generator in `prepareSource`.
 
 ## package.json requirements
-
-Scripts the workflows call (names must match, or edit the workflows):
 
 ```json
 {
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "lint": "oxlint",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "docs:dev": "vitepress dev",
-    "docs:build": "vitepress build",
-    "docs:preview": "vitepress preview",
+    "docs:dev": "vitepress dev docs",
+    "docs:build": "vitepress build docs",
+    "docs:build:versions": "bun scripts/build-versioned-docs.ts",
+    "docs:preview": "vitepress preview docs",
     "changeset": "changeset",
     "version": "changeset version",
     "release": "changeset publish"
   },
   "devDependencies": {
     "@changesets/cli": "^2.31.0",
+    "@changesets/get-release-plan": "^4.0.16",
+    "commander": "^15.0.0",
     "vitepress": "^2.0.0-alpha.18"
   }
 }
 ```
 
-- `build` is package-specific; keep the one the project already has.
-- Swap `bun` for the project's package manager if it isn't Bun (also in the
-  `setup-bun` / `bun install` steps).
-- VitePress output is assumed at `.vitepress/dist` (docs at repo root). If docs
-  live in a subfolder (e.g. `docs/`), change the upload `path` in `docs.yml` and
-  the `docs:*` scripts.
+- `build` is package-specific. Keep the one the project has.
+- `package.json` needs `repository.url` matching the GitHub repo, for trusted publishing, and `publishConfig: { "access": "public" }`. `preview-publish` refuses any other `publishConfig`.
 
-## One-time setup the user must do (cannot be automated from the repo)
+## Versioning while in 0.x
 
-1. **npm trusted publisher:** on npmjs.com, package settings → Trusted Publisher →
-   GitHub Actions, with the repo owner/name and workflow filename `release.yml`.
-   The package must already exist on npm (publish a first version manually if not).
-2. **GitHub Pages:** repo Settings → Pages → Source: "GitHub Actions".
-3. **Actions permissions:** Settings → Actions → General → Workflow permissions:
-   enable "Allow GitHub Actions to create and approve pull requests", otherwise
-   the Version Packages PR can't be opened.
-4. Run `npx changeset init` only if `.changeset/` doesn't exist; otherwise use the
-   template config.
+Changesets applies bump types literally, so shift each one down a level yourself.
 
-Tell the user about these rather than assuming they are done.
+| Change | Changeset type |
+|---|---|
+| Breaking | `minor` |
+| Feature or fix | `patch` |
 
-## Adapting
+Never use `major` until you decide to release 1.0.0. Put this rule in the project's AGENTS.md.
 
-- Set `"access": "public"` in the changeset config for public packages; scoped
-  packages need it.
-- `package.json` should have `repository`, `files`, and a `publishConfig` if
-  needed; trusted publishing requires `repository.url` to match the GitHub repo.
-- Monorepos: keep the same workflows; Changesets handles multiple packages, and
-  `fixed` / `linked` / `ignore` in the config become relevant.
-- If the project has no docs, drop `docs.yml` and the label step in `release.yml`.
-- Pin `bun-version` if reproducibility matters more than staying current.
+## One-time setup the user must do
 
-## Authoring a change (for the project's own contributors)
+1. **npm trusted publisher:** package settings → Trusted Publisher → GitHub Actions, with the repo and workflow file `release.yml`. The package must already exist on npm.
+2. **GitHub Pages:** Settings → Pages → Source: "GitHub Actions".
+3. **Actions permissions:** Settings → Actions → General: allow GitHub Actions to create and approve pull requests, or the release PRs can't open.
+4. **A first stable tag:** `build-versioned-docs.ts` fails with no `vX.Y.Z` tag.
 
-```
-bun run changeset      # choose bump type, write a summary, commit the generated .md
+Tell the user about these rather than assuming they're done.
+
+## Authoring a change
+
+```sh
+bun run changeset      # pick the bump, write a summary, commit the .md
 ```
 
-Docs-only fix with no release: add the `update-docs` label to the PR by hand.
+Comment `/preview` on the PR to try the package before merging.
